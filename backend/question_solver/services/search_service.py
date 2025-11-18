@@ -1,5 +1,5 @@
 """
-Search Service - Handles web search using Bing/SerpAPI
+Search Service - Handles web search using SearchAPI.io
 Fetches top 5 results and filters trusted domains
 """
 
@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 class SearchService:
     def __init__(self):
-        self.bing_api_key = settings.BING_SEARCH_API_KEY
+        self.searchapi_key = settings.SEARCHAPI_KEY
         self.serp_api_key = settings.SERP_API_KEY
         
         # Trusted domains for educational content
@@ -37,9 +37,9 @@ class SearchService:
             'meritnation.com',
         ]
     
-    def search_bing(self, query, count=5):
+    def search_searchapi(self, query, count=5):
         """
-        Search using Bing Search API
+        Search using SearchAPI.io (Google Search)
         
         Args:
             query: Search query
@@ -48,44 +48,43 @@ class SearchService:
         Returns:
             dict: Search results with metadata
         """
-        if not self.bing_api_key:
-            logger.warning("Bing API key not configured")
+        if not self.searchapi_key:
+            logger.warning("SearchAPI key not configured")
             return self._mock_search_results(query, count)
         
         try:
-            endpoint = "https://api.bing.microsoft.com/v7.0/search"
-            headers = {"Ocp-Apim-Subscription-Key": self.bing_api_key}
+            endpoint = "https://www.searchapi.io/api/v1/search"
             params = {
+                "engine": "google",
                 "q": query,
-                "count": count,
-                "textDecorations": True,
-                "textFormat": "HTML"
+                "api_key": self.searchapi_key,
+                "num": count
             }
             
-            response = requests.get(endpoint, headers=headers, params=params, timeout=10)
+            response = requests.get(endpoint, params=params, timeout=10)
             response.raise_for_status()
             
             data = response.json()
             
             results = []
-            if 'webPages' in data and 'value' in data['webPages']:
-                for item in data['webPages']['value']:
+            if 'organic_results' in data:
+                for item in data['organic_results'][:count]:
                     results.append({
-                        'title': item.get('name', ''),
-                        'url': item.get('url', ''),
+                        'title': item.get('title', ''),
+                        'url': item.get('link', ''),
                         'snippet': item.get('snippet', ''),
-                        'domain': self._extract_domain(item.get('url', '')),
+                        'domain': self._extract_domain(item.get('link', '')),
                     })
             
             return {
                 'success': True,
                 'results': results,
                 'query': query,
-                'source': 'bing'
+                'source': 'searchapi'
             }
             
         except Exception as e:
-            logger.error(f"Bing search failed: {e}")
+            logger.error(f"SearchAPI search failed: {e}")
             return {
                 'success': False,
                 'error': str(e),
@@ -146,20 +145,20 @@ class SearchService:
                 'results': []
             }
     
-    def search(self, query, count=5, prefer_source='serpapi'):
+    def search(self, query, count=5, prefer_source='searchapi'):
         """
         Unified search method - tries preferred source first
         
         Args:
             query: Search query
             count: Number of results
-            prefer_source: 'bing' or 'serpapi'
+            prefer_source: 'searchapi' or 'serpapi'
             
         Returns:
             dict: Search results
         """
-        if prefer_source == 'bing' and self.bing_api_key:
-            result = self.search_bing(query, count)
+        if prefer_source == 'searchapi' and self.searchapi_key:
+            result = self.search_searchapi(query, count)
             if result['success']:
                 return result
             # Fallback to SerpAPI
@@ -168,8 +167,8 @@ class SearchService:
             result = self.search_serpapi(query, count)
             if result['success']:
                 return result
-            # Fallback to Bing
-            return self.search_bing(query, count)
+            # Fallback to SearchAPI
+            return self.search_searchapi(query, count)
     
     def filter_trusted_domains(self, results):
         """

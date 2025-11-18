@@ -279,7 +279,7 @@ class ServiceStatusView(APIView):
                 'engine': 'EasyOCR' if ocr_service.ocr_available else 'unavailable'
             },
             'search': {
-                'bing': bool(settings.BING_SEARCH_API_KEY),
+                'searchapi': bool(settings.SEARCHAPI_KEY),
                 'serpapi': bool(settings.SERP_API_KEY)
             },
             'youtube': {
