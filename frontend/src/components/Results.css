@@ -11,6 +11,44 @@
   margin-bottom: 30px;
 }
 
+/* Processing Time */
+.processing-time {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+.time-display {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 15px;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.time-icon {
+  font-size: 1.5rem;
+}
+
+.speed-badge {
+  padding: 5px 12px;
+  border-radius: 20px;
+  font-size: 0.9rem;
+  font-weight: bold;
+}
+
+.speed-badge.fast {
+  background: #4CAF50;
+  color: white;
+}
+
+.speed-badge.slow {
+  background: #FF9800;
+  color: white;
+}
+
 .section {
   margin-bottom: 30px;
   padding: 20px;

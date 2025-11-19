@@ -1,4 +1,4 @@
-"""
+"""  
 Web Scraping Service - Fetches and parses content from URLs
 Uses BeautifulSoup for parsing
 """
@@ -6,17 +6,27 @@ Uses BeautifulSoup for parsing
 import requests
 from bs4 import BeautifulSoup
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 logger = logging.getLogger(__name__)
-
-
 class WebScraperService:
     def __init__(self):
         self.headers = {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
         }
+        # Use session for connection pooling and reuse
+        self.session = requests.Session()
+        self.session.headers.update(self.headers)
+        # Configure session for speed
+        adapter = requests.adapters.HTTPAdapter(
+            pool_connections=10,
+            pool_maxsize=20,
+            max_retries=0  # No retries for speed
+        )
+        self.session.mount('http://', adapter)
+        self.session.mount('https://', adapter)
     
-    def fetch_url_content(self, url, timeout=10):
+    def fetch_url_content(self, url, timeout=1.2):
         """
         Fetch and parse content from a URL
         
@@ -33,7 +43,7 @@ class WebScraperService:
             }
         """
         try:
-            response = requests.get(url, headers=self.headers, timeout=timeout)
+            response = self.session.get(url, timeout=timeout)
             response.raise_for_status()
             
             soup = BeautifulSoup(response.content, 'html.parser')
@@ -53,8 +63,8 @@ class WebScraperService:
             chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
             text = ' '.join(chunk for chunk in chunks if chunk)
             
-            # Limit content length
-            max_length = 5000
+            # Limit content length for speed - reduced to 800 chars
+            max_length = 800
             if len(text) > max_length:
                 text = text[:max_length] + "..."
             
@@ -85,9 +95,9 @@ class WebScraperService:
                 'content': ''
             }
     
-    def fetch_multiple_urls(self, urls, max_concurrent=3):
+    def fetch_multiple_urls(self, urls, max_concurrent=5):
         """
-        Fetch content from multiple URLs
+        Fetch content from multiple URLs in parallel
         
         Args:
             urls: List of URLs
@@ -98,9 +108,29 @@ class WebScraperService:
         """
         results = []
         
-        for url in urls[:max_concurrent]:
-            result = self.fetch_url_content(url)
-            results.append(result)
+        # Limit URLs to process
+        urls_to_fetch = urls[:max_concurrent]
+        
+        # Use ThreadPoolExecutor for parallel requests
+        with ThreadPoolExecutor(max_workers=min(max_concurrent, 5)) as executor:
+            # Submit all URL fetch tasks
+            future_to_url = {executor.submit(self.fetch_url_content, url): url for url in urls_to_fetch}
+            
+            # Collect results as they complete (with timeout)
+            for future in as_completed(future_to_url, timeout=2.5):
+                try:
+                    result = future.result(timeout=1.5)
+                    results.append(result)
+                except Exception as e:
+                    url = future_to_url[future]
+                    logger.error(f"Failed to fetch {url}: {e}")
+                    results.append({
+                        'success': False,
+                        'error': str(e),
+                        'url': url,
+                        'title': '',
+                        'content': ''
+                    })
         
         return results
     

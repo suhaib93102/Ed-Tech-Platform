@@ -15,6 +15,16 @@ class SearchService:
         self.searchapi_key = settings.SEARCHAPI_KEY
         self.serp_api_key = settings.SERP_API_KEY
         
+        # Use session for connection pooling
+        self.session = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(
+            pool_connections=5,
+            pool_maxsize=10,
+            max_retries=0
+        )
+        self.session.mount('http://', adapter)
+        self.session.mount('https://', adapter)
+        
         # Trusted domains for educational content
         self.trusted_domains = [
             'stackoverflow.com',
@@ -39,7 +49,7 @@ class SearchService:
     
     def search_searchapi(self, query, count=5):
         """
-        Search using SearchAPI.io (Google Search)
+        Search using SearchAPI.io with caching
         
         Args:
             query: Search query
@@ -52,6 +62,17 @@ class SearchService:
             logger.warning("SearchAPI key not configured")
             return self._mock_search_results(query, count)
         
+        # Check cache first
+        try:
+            from .cache_service import search_cache
+            cache_key = f"{query}_{count}"
+            cached_result = search_cache.get(cache_key)
+            if cached_result:
+                logger.info(f"Search cache hit for: {query[:50]}...")
+                return cached_result
+        except Exception as e:
+            logger.debug(f"Search cache check failed: {e}")
+        
         try:
             endpoint = "https://www.searchapi.io/api/v1/search"
             params = {
@@ -61,7 +82,7 @@ class SearchService:
                 "num": count
             }
             
-            response = requests.get(endpoint, params=params, timeout=10)
+            response = self.session.get(endpoint, params=params, timeout=3)
             response.raise_for_status()
             
             data = response.json()
@@ -76,12 +97,21 @@ class SearchService:
                         'domain': self._extract_domain(item.get('link', '')),
                     })
             
-            return {
+            result = {
                 'success': True,
                 'results': results,
                 'query': query,
                 'source': 'searchapi'
             }
+            
+            # Cache the result
+            try:
+                from .cache_service import search_cache
+                search_cache.set(cache_key, result)
+            except:
+                pass
+            
+            return result
             
         except Exception as e:
             logger.error(f"SearchAPI search failed: {e}")
@@ -115,7 +145,7 @@ class SearchService:
                 "engine": "google"
             }
             
-            response = requests.get(endpoint, params=params, timeout=10)
+            response = requests.get(endpoint, params=params, timeout=3)
             response.raise_for_status()
             
             data = response.json()

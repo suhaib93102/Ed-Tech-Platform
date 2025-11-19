@@ -17,11 +17,28 @@ logger = logging.getLogger(__name__)
 
 class OCRService:
     def __init__(self):
-        """Initialize OCR service with Google Cloud Vision API primary, EasyOCR fallback"""
+        """Initialize OCR service with optimized settings for speed"""
         self.google_vision_available = False
         self.easyocr_available = False
+        self.vision_client = None
+        self.reader = None
+        self._initialized = False
+
+    def _initialize_services(self):
+        """Lazy initialization of OCR services - prioritize speed"""
+        if self._initialized:
+            return
+
+        # For low-latency mode we disable EasyOCR on CPU environments
+        # and rely on Tesseract for OCR. EasyOCR on CPU is very slow
+        # (was causing 12-16s per image). If you have a GPU, re-enable
+        # by setting `self.easyocr_available = True` and initializing
+        # the reader with `easyocr.Reader(['en'], gpu=True)`.
+        self.easyocr_available = False
+        self.reader = None
+        logger.info("EasyOCR disabled (using Tesseract for OCR to reduce latency)")
         
-        # Try Google Cloud Vision first
+        # Initialize Google Cloud Vision as backup (slower but more accurate)
         try:
             if settings.GOOGLE_VISION_API_KEY:
                 import google.auth
@@ -34,24 +51,19 @@ class OCRService:
                 
                 self.vision_client = vision.ImageAnnotatorClient(credentials=credentials)
                 self.google_vision_available = True
-                logger.info("Google Cloud Vision API initialized successfully")
+                logger.info("Google Cloud Vision API initialized as backup")
         except Exception as e:
             logger.warning(f"Failed to initialize Google Cloud Vision API: {e}")
         
-        # Initialize EasyOCR as fallback
-        try:
-            if not self.google_vision_available:
-                self.reader = easyocr.Reader(['en', 'hi'], gpu=False)
-                self.easyocr_available = True
-                logger.info("EasyOCR initialized successfully")
-        except Exception as e:
-            logger.error(f"Failed to initialize EasyOCR: {e}")
-        
-        self.ocr_available = self.google_vision_available or self.easyocr_available
+    @property
+    def ocr_available(self):
+        """Check if OCR services are available"""
+        self._initialize_services()
+        return self.google_vision_available or self.easyocr_available
     
     def extract_text_from_image(self, image_path):
         """
-        Extract text from image using Google Cloud Vision API (primary) or EasyOCR (fallback)
+        Extract text from image using optimized pipeline with caching
         
         Args:
             image_path: Path to the image file
@@ -64,17 +76,48 @@ class OCRService:
                 'success': boolean
             }
         """
+        import time
+        start_time = time.time()
+        
+        # Try cache first (using file size + modification time as key)
+        import os
         try:
-            # Try Google Cloud Vision first
-            if self.google_vision_available:
-                return self._extract_with_google_vision(image_path)
+            from .cache_service import ocr_cache
+            stat = os.stat(image_path)
+            cache_key = f"{stat.st_size}_{stat.st_mtime}"
+            cached_result = ocr_cache.get(cache_key)
+            if cached_result:
+                logger.info(f"OCR cache hit! Saved {time.time() - start_time:.2f}s")
+                cached_result['processing_time'] = time.time() - start_time
+                return cached_result
+        except Exception as e:
+            logger.debug(f"Cache check failed: {e}")
+        
+        self._initialize_services()
+        try:
+            # Preprocess image for faster processing
+            processed_image_path = self._preprocess_image_for_speed(image_path)
             
-            # Fallback to EasyOCR
+            # Use EasyOCR only for maximum speed (no Google Vision fallback)
             if self.easyocr_available:
-                return self._extract_with_easyocr(image_path)
+                result = self._extract_with_easyocr(processed_image_path)
+                processing_time = time.time() - start_time
+                logger.info(f"OCR completed in {processing_time:.2f}s using EasyOCR")
+                result['processing_time'] = processing_time
+                # Cache the result
+                try:
+                    from .cache_service import ocr_cache
+                    ocr_cache.set(cache_key, result)
+                except:
+                    pass
+                return result
             
-            # Final fallback to Tesseract
-            return self._fallback_tesseract(image_path)
+            # Fallback to Tesseract only if EasyOCR unavailable
+            result = self._fallback_tesseract(processed_image_path)
+            processing_time = time.time() - start_time
+            logger.info(f"OCR completed in {processing_time:.2f}s using Tesseract")
+            result['processing_time'] = processing_time
+            return result
             
         except Exception as e:
             logger.error(f"OCR extraction failed: {e}")
@@ -82,8 +125,17 @@ class OCRService:
                 'success': False,
                 'error': str(e),
                 'text': '',
-                'confidence': 0
+                'confidence': 0,
+                'processing_time': time.time() - start_time
             }
+    
+    def _preprocess_image_for_speed(self, image_path):
+        """
+        Minimal preprocessing for maximum speed - just return original
+        """
+        # Skip preprocessing to avoid PIL compatibility issues
+        # EasyOCR can handle images directly
+        return image_path
     
     def _extract_with_google_vision(self, image_path):
         """Extract text using Google Cloud Vision API"""
@@ -132,13 +184,34 @@ class OCRService:
             return self._extract_with_easyocr(image_path)
     
     def _extract_with_easyocr(self, image_path):
-        """Extract text using EasyOCR"""
+        """Extract text using EasyOCR with speed optimizations"""
         try:
             if not self.easyocr_available:
                 return self._fallback_tesseract(image_path)
             
-            # Read image using EasyOCR
-            results = self.reader.readtext(image_path)
+            # Read image using EasyOCR with maximum speed optimizations
+            # Wrap in try-catch for PIL compatibility issues
+            try:
+                results = self.reader.readtext(
+                    image_path,
+                    detail=1,  # Return bounding box, text, and confidence
+                    paragraph=False,  # Don't group into paragraphs for speed
+                    min_size=5,  # Very low minimum text size
+                    text_threshold=0.3,  # Very low confidence threshold for speed
+                    low_text=0.1,  # Very low low text threshold
+                    link_threshold=0.05,  # Very low link threshold
+                    canvas_size=1280,  # Smaller canvas for faster processing
+                    mag_ratio=1.0,  # No magnification for speed
+                    slope_ths=0.3,  # Wider slope tolerance
+                    ycenter_ths=0.9,  # Wider Y-center tolerance
+                    height_ths=0.9,  # Wider height tolerance
+                    width_ths=0.9,  # Wider width tolerance
+                    add_margin=0.0  # No margin for speed
+                )
+            except AttributeError as ae:
+                # Handle PIL compatibility issues
+                logger.warning(f"EasyOCR PIL compatibility issue: {ae}, falling back to Tesseract")
+                return self._fallback_tesseract(image_path)
             
             if not results:
                 # Fallback to Tesseract if EasyOCR fails
@@ -149,11 +222,16 @@ class OCRService:
             confidences = []
             
             for (bbox, text, confidence) in results:
-                extracted_text.append(text)
-                confidences.append(confidence)
+                # Clean the text
+                text = text.strip()
+                if text and len(text) > 1:  # Filter out single characters
+                    extracted_text.append(text)
+                    confidences.append(confidence)
             
             # Combine all text
             full_text = ' '.join(extracted_text)
+            
+            # Calculate average confidence
             avg_confidence = sum(confidences) / len(confidences) if confidences else 0
             
             # Detect language (simple heuristic)
@@ -169,6 +247,7 @@ class OCRService:
             
         except Exception as e:
             logger.error(f"EasyOCR extraction failed: {e}")
+            # Fallback to Tesseract on any EasyOCR error
             return self._fallback_tesseract(image_path)
     
     def _fallback_tesseract(self, image_path):

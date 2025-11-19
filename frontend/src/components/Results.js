@@ -4,11 +4,26 @@ import './Results.css';
 const Results = ({ data }) => {
   if (!data || !data.success) return null;
 
-  const { extracted_text, query, confidence, search_results, youtube_videos } = data;
+  const { extracted_text, query, confidence, search_results, youtube_videos, metadata } = data;
 
   return (
     <div className="results">
       <h2>✅ Results</h2>
+      
+      {/* Processing Time */}
+      {metadata && metadata.processing_time && (
+        <div className="section processing-time">
+          <div className="time-display">
+            <span className="time-icon">⚡</span>
+            <span className="time-text">
+              Processed in {metadata.processing_time.toFixed(2)} seconds
+            </span>
+            <span className={`speed-badge ${metadata.processing_time <= 5 ? 'fast' : 'slow'}`}>
+              {metadata.processing_time <= 5 ? '🚀 Fast' : '🐌 Slow'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Question Info */}
       {(extracted_text || query) && (
